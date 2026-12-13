@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weekly Tax &amp; Contri Cash Flow</title>
+<script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+<!-- v3 (2026-12-13): numbers are clickable — cards, card sub-figures, bar segments and table cells open the client lines behind them; hover tooltip per week.
+     v2 (2026-12-13): dark theme + total printed on every bar (Ayk found the dark artifact more readable).
+     v1 (2026-12-13): live view of TC_Weekly_Projection + TC_Weekly_Detail (Firm-Wide doc).
+     Reads through the widget API (no REST calls, so it does not use the monthly API allowance). -->
+<style>
+  :root { --in:#3b8ff0; --in2:#a9cdf7; --out:#ec6a23; --out2:#f4b493; --run:#f2f2f4; --neg:#ff6b5e;
+          --ink:#f2f2f4; --mute:#a1a1a8; --line:#3a3a3e; --bg:#1c1c1e; --panel:#252528; --sel:rgba(255,255,255,.07); }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:14px 16px 24px; font:13px/1.4 -apple-system,Segoe UI,Roboto,Arial,sans-serif; color:var(--ink); background:var(--bg); }
+  h1 { font-size:17px; margin:0; }
+  .sub { color:var(--mute); font-size:12px; margin:2px 0 12px; }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; margin-bottom:14px; }
+  .tile { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:9px 11px; }
+  .tile .k { color:var(--mute); font-size:11.5px; }
+  .tile .v { font-size:22px; font-weight:600; font-variant-numeric:tabular-nums; margin-top:2px; }
+  .tile .n { color:var(--mute); font-size:11.5px; }
+  .tile.go { cursor:pointer; transition:border-color .12s, background .12s; }
+  .tile.go:hover { border-color:#5a5a62; background:#2c2c30; }
+  .tile.on { border-color:var(--in); }
+  .lk { cursor:pointer; border-bottom:1px dotted #6a6a72; }
+  .lk:hover { color:var(--ink); border-bottom-color:var(--ink); }
+  td.c { cursor:pointer; }
+  td.c:hover { background:rgba(255,255,255,.06); text-decoration:underline dotted; }
+  svg rect.seg { cursor:pointer; }
+  svg rect.seg:hover { filter:brightness(1.25); }
+  #tip { position:fixed; pointer-events:none; background:#0f0f11; border:1px solid var(--line); border-radius:7px; padding:7px 9px; font-size:12px; line-height:1.5; display:none; z-index:5; font-variant-numeric:tabular-nums; box-shadow:0 4px 14px rgba(0,0,0,.5); }
+  #tip b { display:block; margin-bottom:2px; }
+  #tip .row { display:flex; justify-content:space-between; gap:14px; }
+  #tip i { display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:5px; }
+  .chip { display:inline-block; font-size:11.5px; padding:2px 8px; border-radius:10px; background:#2f3a4a; color:#cfe0f7; cursor:pointer; }
+  .chip:hover { background:#3b4960; }
+  .neg { color:var(--neg); }
+  .legend { display:flex; flex-wrap:wrap; gap:14px; font-size:12px; color:var(--mute); margin:0 0 4px; }
+  .legend i { display:inline-block; width:11px; height:11px; border-radius:2px; margin-right:5px; vertical-align:-1px; }
+  svg { width:100%; display:block; }
+  svg text { font-size:11px; fill:var(--mute); }
+  svg .lbl { fill:var(--ink); paint-order:stroke; stroke:var(--bg); stroke-width:3px; stroke-linejoin:round; font-weight:600; font-size:11.5px; font-variant-numeric:tabular-nums; }
+  svg .col { cursor:pointer; }
+  svg .col:hover .hit { fill:var(--sel); }
+  .hint { color:var(--mute); font-size:11.5px; margin:2px 0 14px; }
+  h2 { font-size:14px; margin:16px 0 6px; }
+  .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:6px; }
+  select, input { font:inherit; padding:4px 6px; border:1px solid var(--line); border-radius:6px; background:var(--panel); color:var(--ink); }
+  table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+  th, td { padding:5px 7px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+  th { font-weight:600; font-size:12px; color:var(--mute); background:var(--panel); position:sticky; top:0; }
+  td.r, th.r { text-align:right; }
+  #detail td:first-child { white-space:nowrap; }
+  tr.sel td { background:var(--sel); }
+  tr.wk { cursor:pointer; }
+  tr.tot td { font-weight:600; }
+  .tag { font-size:11px; padding:1px 6px; border-radius:9px; background:#34343a; color:#d6d6dc; white-space:nowrap; }
+  .tag.exp { background:#4a3420; color:#f4c08f; }
+  .muted { color:var(--mute); }
+  .err { color:var(--neg); padding:20px 0; }
+</style>
+</head>
+<body>
+<h1>Weekly Tax &amp; Contri Cash Flow</h1>
+<div class="sub" id="sub">Loading…</div>
+<div class="tiles" id="tiles"></div>
+
+<div class="legend">
+  <span><i style="background:var(--in)"></i>Tax collected</span>
+  <span><i style="background:var(--in2)"></i>Contri collected</span>
+  <span><i style="background:var(--out)"></i>Tax remitted</span>
+  <span><i style="background:var(--out2)"></i>Contri remitted</span>
+  <span><i style="background:var(--run);height:2px;vertical-align:3px"></i>Running total from Dec 1</span>
+</div>
+<svg id="chart" role="img" aria-label="Weekly money in and out with running total"></svg>
+<div class="hint">Money in above the line, money out below. Click any card, figure, bar or table amount to see the clients behind it. Faded bars are expected, solid bars are actual.</div>
+<div id="tip"></div>
+
+<h2>Weeks</h2>
+<table id="weeks"></table>
+
+<h2 id="dtitle">Client lines</h2>
+<div class="bar">
+  <select id="flow"><option value="">All flows</option><option value="in">Money in (all)</option><option value="out">Money out (all)</option><option>Tax Collected</option><option>Contri Collected</option><option>Tax Remitted</option><option>Contri Remitted</option></select>
+  <input id="q" placeholder="Search client…" size="22">
+  <span class="muted" id="dcount"></span>
+  <span class="chip" id="reset" style="display:none">Show current week only</span>
+</div>
+<table id="detail"></table>
+
+<script>
+const $ = id => document.getElementById(id);
+const fmt = new Intl.NumberFormat('en-PH', { style:'currency', currency:'PHP', minimumFractionDigits:0, maximumFractionDigits:0 });
+const peso = v => fmt.format(Math.round(v || 0));
+const n = v => (typeof v === 'number' && isFinite(v)) ? v : 0;
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const day = ts => new Date(ts * 1000).toLocaleDateString('en-PH', { timeZone:'UTC', month:'short', day:'numeric' });
+let W = [], L = [], sel = null, selW = [];
+const pick = (ids, flow, scroll) => { selW = ids; sel = ids[0]; if (flow !== undefined) $('flow').value = flow; render(); if (scroll) $('dtitle').scrollIntoView({behavior:'smooth', block:'start'}); };
+
+function short(label) { // "Dec 2026 W1 (1–7)" -> ["Dec W1","1–7"]
+  const m = /^(\w+) \d{4} (W\d) \((.*)\)$/.exec(label || '');
+  return m ? [m[1] + ' ' + m[2], m[3]] : [label || '', ''];
+}
+
+async function load() {
+  try {
+    const [p, d] = await Promise.all([grist.docApi.fetchTable('TC_Weekly_Projection'), grist.docApi.fetchTable('TC_Weekly_Detail')]);
+    W = p.id.map((id, i) => ({ id, seq:n(p.seq[i]), label:p.label[i], status:p.status[i] || '',
+      start:n(p.week_start[i]), end:n(p.week_end[i]),
+      tc:n(p.tax_collected[i]), cc:n(p.contri_collected[i]), tr:n(p.tax_remitted[i]), cr:n(p.contri_remitted[i]),
+      net:n(p.net[i]), run:n(p.running[i]), dir:n(p.tax_direct[i]), cnt:n(p.client_count[i]) })).sort((a, b) => a.seq - b.seq);
+    L = d.id.map((id, i) => ({ id, week:d.week[i], date:n(d.date[i]), client:d.client[i] || '', office:d.office[i] || '',
+      flow:d.stream[i] || '', kind:d.kind[i] || '', amt:n(d.amount[i]), details:d.details[i] || '',
+      channel:d.channel[i] || '', basis:d.basis[i] || '' }));
+    const today = Date.now() / 1000;
+    if (sel == null || !W.some(w => w.id === sel)) { sel = (W.find(w => w.end + 86400 > today) || W[0] || {}).id; selW = [sel]; }
+    selW = selW.filter(id => W.some(w => w.id === id)); if (!selW.length) selW = [sel];
+    render();
+  } catch (e) {
+    $('sub').innerHTML = '<span class="err">Could not read the tables: ' + esc(e.message || e) + '. Give this widget “Read table” access or higher.</span>';
+  }
+}
+
+function render() {
+  if (!W.length) { $('sub').textContent = 'No weeks yet.'; return; }
+  const actual = L.filter(l => l.kind === 'Actual');
+  const lastAct = actual.reduce((m, l) => Math.max(m, l.date), 0);
+  $('sub').textContent = `${W[0].label.split(' (')[0]} to ${W[W.length-1].label.split(' (')[0]} · live from Grist · actuals through ${lastAct ? day(lastAct) : '—'} · read ${new Date().toLocaleTimeString('en-PH', {hour:'numeric', minute:'2-digit'})}`;
+
+  const now = Date.now() / 1000, cur = W.findIndex(w => w.end + 86400 > now), i0 = cur < 0 ? 0 : cur;
+  const next4 = W.slice(i0, i0 + 4);
+  const sum = (a, f) => a.reduce((s, w) => s + f(w), 0);
+  const low = W.slice(i0).reduce((m, w) => w.run < m.run ? w : m, W[i0]);
+  const last = W[W.length - 1];
+  const n4 = next4.map(w => w.id), lk = (txt, ids, f) => `<span class="lk" data-ids="${ids.join(',')}" data-f="${f}">${txt}</span>`;
+  const tiles = [
+    ['Next 4 weeks — money in', peso(sum(next4, w => w.tc + w.cc)), `tax ${lk(peso(sum(next4, w => w.tc)), n4, 'Tax Collected')} · contri ${lk(peso(sum(next4, w => w.cc)), n4, 'Contri Collected')}`, n4, 'in'],
+    ['Next 4 weeks — money out', peso(sum(next4, w => w.tr + w.cr)), `tax ${lk(peso(sum(next4, w => w.tr)), n4, 'Tax Remitted')} · contri ${lk(peso(sum(next4, w => w.cr)), n4, 'Contri Remitted')}`, n4, 'out'],
+    ['Lowest running total ahead', `<span class="${low.run < 0 ? 'neg' : ''}">${peso(low.run)}</span>`, esc(short(low.label)[0]) + ' · click to see that week', [low.id], ''],
+    ['Running total at ' + short(last.label)[0], `<span class="${last.run < 0 ? 'neg' : ''}">${peso(last.run)}</span>`, 'collected less remitted since Dec 1 · click for all weeks', W.map(w => w.id), ''],
+  ];
+  const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+  $('tiles').innerHTML = tiles.map(([k, v, sub, ids, f], i) => `<div class="tile go ${same(ids, selW) && $('flow').value === f ? 'on' : ''}" data-i="${i}"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${sub}</div></div>`).join('');
+  $('tiles').querySelectorAll('.tile').forEach(t => t.onclick = e => {
+    const l = e.target.closest('.lk');
+    if (l) pick(l.dataset.ids.split(',').map(Number), l.dataset.f, true);
+    else { const [, , , ids, f] = tiles[+t.dataset.i]; pick(ids, f, true); }
+  });
+
+  drawChart();
+  drawWeeks();
+  drawDetail();
+}
+
+function drawChart() {
+  const svg = $('chart'), w = Math.max(svg.clientWidth || 900, 600), h = 330;
+  const padL = 64, padR = 10, top = 30, bot = 40, ph = h - top - bot;
+  const ins = W.map(x => x.tc + x.cc), outs = W.map(x => x.tr + x.cr);
+  // cap the scale so one huge week (January's tax deadline) doesn't flatten the rest
+  const wmax = W.map((x, i) => Math.max(ins[i], outs[i])).sort((a, b) => b - a);
+  const cap = Math.max((wmax[1] || wmax[0] || 1) * 1.3, 1);
+  const runs = W.map(x => x.run);
+  const hi = Math.max(cap, ...runs, 1), lo = -Math.max(cap, -Math.min(...runs, 0), 1);
+  const y = v => top + (hi - Math.max(lo, Math.min(hi, v))) / (hi - lo) * ph;
+  const cw = (w - padL - padR) / W.length, bw = Math.min(34, cw * 0.62);
+  let s = '', labels = '';
+  // grid
+  const step = niceStep((hi - lo) / 6);
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+    s += `<line x1="${padL}" x2="${w - padR}" y1="${y(v)}" y2="${y(v)}" stroke="${v === 0 ? '#8a8a90' : '#2e2e32'}"/>`;
+    s += `<text x="${padL - 6}" y="${y(v) + 4}" text-anchor="end">${v === 0 ? '0' : (v / 1e6).toFixed(Math.abs(step) < 1e6 ? 1 : 0) + 'M'}</text>`;
+  }
+  W.forEach((x, i) => {
+    const cx = padL + cw * i + cw / 2, xl = cx - bw / 2, isSel = selW.includes(x.id);
+    const op = x.status === 'Actual' ? 1 : x.status === 'Expected' ? 0.82 : 0.9;
+    s += `<g class="col" data-id="${x.id}"><rect class="hit" x="${padL + cw * i}" y="${top}" width="${cw}" height="${ph}" fill="${isSel ? 'var(--sel)' : 'transparent'}"/>`;
+    // in: tax then contri stacked up
+    const segUp = (a, b, c, f) => { const y1 = y(b), y0 = y(a); return y0 - y1 > 0 ? `<rect class="seg" data-f="${f}" x="${xl}" y="${y1}" width="${bw}" height="${y0 - y1}" fill="${c}" opacity="${op}"/>` : ''; };
+    s += segUp(0, x.tc, 'var(--in)', 'Tax Collected') + segUp(x.tc, x.tc + x.cc, 'var(--in2)', 'Contri Collected');
+    const segDn = (a, b, c, f) => { const y0 = y(-a), y1 = y(-b); return y1 - y0 > 0 ? `<rect class="seg" data-f="${f}" x="${xl}" y="${y0}" width="${bw}" height="${y1 - y0}" fill="${c}" opacity="${op}"/>` : ''; };
+    s += segDn(0, x.tr, 'var(--out)', 'Tax Remitted') + segDn(x.tr, x.tr + x.cr, 'var(--out2)', 'Contri Remitted');
+    const tin = x.tc + x.cc, tout = x.tr + x.cr;
+    if (tin > hi) { s += brk(xl, y(hi) + 8, bw); labels += `<text class="lbl" x="${cx}" y="${y(hi) + 24}" text-anchor="middle">${shortK(tin)}</text>`; }
+    else if (tin > 0) labels += `<text class="lbl" x="${cx}" y="${y(tin) - 5}" text-anchor="middle">${shortK(tin)}</text>`;
+    if (tout > -lo) { s += brk(xl, y(lo) - 10, bw); labels += `<text class="lbl" x="${cx}" y="${y(lo) - 18}" text-anchor="middle">${shortK(tout)}</text>`; }
+    else if (tout > 0) labels += `<text class="lbl" x="${cx}" y="${y(-tout) + 13}" text-anchor="middle">${shortK(tout)}</text>`;
+    const [a, b] = short(x.label);
+    s += `<text x="${cx}" y="${h - bot + 16}" text-anchor="middle" ${isSel ? 'style="fill:var(--ink);font-weight:600"' : ''}>${esc(a)}</text>`;
+    s += `<text x="${cx}" y="${h - bot + 29}" text-anchor="middle">${esc(b)}</text></g>`;
+  });
+  // running total line
+  const pts = W.map((x, i) => `${padL + cw * i + cw / 2},${y(x.run)}`).join(' ');
+  s += `<polyline points="${pts}" fill="none" stroke="var(--run)" stroke-width="1.5" stroke-dasharray="4 3" opacity=".8"/>`;
+  W.forEach((x, i) => s += `<circle cx="${padL + cw * i + cw / 2}" cy="${y(x.run)}" r="2.5" fill="${x.run < 0 ? 'var(--neg)' : 'var(--run)'}"/>`);
+  s += labels;
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`); svg.style.height = h + 'px';
+  svg.innerHTML = s;
+  const tip = $('tip');
+  svg.querySelectorAll('.col').forEach(g => {
+    g.onclick = e => { const f = e.target.dataset && e.target.dataset.f; pick([+g.dataset.id], f || ''); };
+    g.onmousemove = e => {
+      const x = W.find(w => w.id === +g.dataset.id); if (!x) return;
+      const r = (c, k, v) => `<div class="row"><span><i style="background:${c}"></i>${k}</span><span>${peso(v)}</span></div>`;
+      tip.innerHTML = `<b>${esc(x.label)} · ${esc(x.status)}</b>` + r('var(--in)', 'Tax collected', x.tc) + r('var(--in2)', 'Contri collected', x.cc)
+        + r('var(--out)', 'Tax remitted', x.tr) + r('var(--out2)', 'Contri remitted', x.cr)
+        + `<div class="row" style="border-top:1px solid var(--line);margin-top:3px;padding-top:3px"><span>Net</span><span class="${x.net < 0 ? 'neg' : ''}">${peso(x.net)}</span></div>`
+        + `<div class="row"><span>Running total</span><span class="${x.run < 0 ? 'neg' : ''}">${peso(x.run)}</span></div>`
+        + `<div class="muted" style="margin-top:3px">Click a colour to see those clients</div>`;
+      tip.style.display = 'block';
+      const tx = Math.min(e.clientX + 14, window.innerWidth - tip.offsetWidth - 8);
+      tip.style.left = tx + 'px'; tip.style.top = Math.max(8, e.clientY - tip.offsetHeight - 10) + 'px';
+    };
+    g.onmouseleave = () => tip.style.display = 'none';
+  });
+}
+const brk = (x, y0, bw) => `<path d="M${x - 2} ${y0 + 3} l${bw / 2 + 2} -6 l${bw / 2 + 2} 6" stroke="#1c1c1e" stroke-width="3" fill="none"/>`;
+const shortK = v => v >= 995000 ? '₱' + (v / 1e6).toFixed(2) + 'M' : '₱' + Math.round(v / 1000) + 'K';
+function niceStep(r) { const p = Math.pow(10, Math.floor(Math.log10(r))); const f = r / p; return (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * p; }
+
+function drawWeeks() {
+  const head = '<tr><th>Week</th><th>Basis</th><th class="r">Tax in</th><th class="r">Contri in</th><th class="r">Tax out</th><th class="r">Contri out</th><th class="r">Net</th><th class="r">Running</th><th class="r">Paid direct</th></tr>';
+  const t = k => peso(W.reduce((s, w) => s + w[k], 0));
+  const c = (w, k, f) => `<td class="r c" data-id="${w.id}" data-f="${f}">${peso(w[k])}</td>`;
+  const allIds = W.map(w => w.id).join(',');
+  const ct = (k, f) => `<td class="r c" data-ids="${allIds}" data-f="${f}">${t(k)}</td>`;
+  $('weeks').innerHTML = head + W.map(w => `<tr class="wk ${selW.includes(w.id) ? 'sel' : ''}" data-id="${w.id}"><td>${esc(w.label)}</td><td><span class="tag ${w.status === 'Expected' ? 'exp' : ''}">${esc(w.status)}</span></td>
+    ${c(w, 'tc', 'Tax Collected')}${c(w, 'cc', 'Contri Collected')}${c(w, 'tr', 'Tax Remitted')}${c(w, 'cr', 'Contri Remitted')}
+    <td class="r ${w.net < 0 ? 'neg' : ''}">${peso(w.net)}</td><td class="r ${w.run < 0 ? 'neg' : ''}">${peso(w.run)}</td><td class="r muted">${w.dir ? peso(w.dir) : '—'}</td></tr>`).join('')
+    + `<tr class="tot"><td>Total</td><td></td>${ct('tc', 'Tax Collected')}${ct('cc', 'Contri Collected')}${ct('tr', 'Tax Remitted')}${ct('cr', 'Contri Remitted')}<td class="r">${t('net')}</td><td></td><td class="r muted">${t('dir')}</td></tr>`;
+  $('weeks').onclick = e => {
+    const td = e.target.closest('td.c'), tr = e.target.closest('tr.wk');
+    if (td) pick(td.dataset.ids ? td.dataset.ids.split(',').map(Number) : [+td.dataset.id], td.dataset.f, true);
+    else if (tr) pick([+tr.dataset.id], '');
+  };
+}
+
+function drawDetail() {
+  const ws = W.filter(w => selW.includes(w.id));
+  const fl = $('flow').value, fname = { in:'money in', out:'money out' }[fl] || fl.toLowerCase();
+  $('dtitle').textContent = 'Client lines — ' + (ws.length === 1 ? ws[0].label : ws.length ? `${short(ws[0].label)[0]} to ${short(ws[ws.length-1].label)[0]} (${ws.length} weeks)` : '') + (fl ? ' · ' + fname : '');
+  $('reset').style.display = (ws.length > 1 || fl) ? '' : 'none';
+  const f = $('flow').value, q = $('q').value.trim().toLowerCase();
+  const rows = L.filter(l => selW.includes(l.week) && (!f || (f === 'in' ? /Collected/.test(l.flow) : f === 'out' ? /Remitted/.test(l.flow) : l.flow === f)) && (!q || l.client.toLowerCase().includes(q)))
+    .sort((a, b) => ws.length > 1 ? b.amt - a.amt : (a.flow.localeCompare(b.flow) || b.amt - a.amt));
+  const tot = rows.reduce((s, l) => s + (/Collected/.test(l.flow) ? l.amt : -l.amt), 0);
+  $('dcount').textContent = `${rows.length} lines · net ${peso(tot)}`;
+  $('detail').innerHTML = '<tr><th>Date</th><th>Client</th><th>Office</th><th>Flow</th><th></th><th class="r">Amount</th><th>Form / type</th><th>Channel</th><th>Basis</th></tr>'
+    + rows.map(l => `<tr><td>${day(l.date)}</td><td>${esc(l.client)}</td><td>${esc(l.office)}</td><td>${esc(l.flow)}</td>
+      <td><span class="tag ${l.kind === 'Expected' ? 'exp' : ''}">${esc(l.kind)}</span></td><td class="r">${peso(l.amt)}</td>
+      <td class="muted">${esc(l.details)}</td><td class="muted">${esc(l.channel)}</td><td class="muted">${esc(l.basis)}</td></tr>`).join('');
+}
+
+$('flow').onchange = () => render();
+$('reset').onclick = () => { const now = Date.now() / 1000, w = W.find(x => x.end + 86400 > now) || W[0]; pick([w.id], ''); }; $('q').oninput = drawDetail;
+let tm, rt; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => W.length && drawChart(), 150); });
+grist.ready({ requiredAccess: 'read table' });
+grist.onRecords(() => { clearTimeout(tm); tm = setTimeout(load, 400); });
+load();
+</script>
+</body>
+</html>
