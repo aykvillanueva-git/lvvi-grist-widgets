@@ -1,0 +1,26 @@
+name: Share Collectibles to team sites
+
+on:
+  workflow_dispatch:
+    inputs:
+      office:
+        description: "dagupan, pozorrubio, or blank for both"
+        required: false
+        default: ""
+
+jobs:
+  share:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Copy collectibles into the team-site docs
+        env:
+          GRIST_API_KEY: ${{ secrets.GRIST_API_KEY }}
+        run: python3 scripts/share_collectibles.py ${{ github.event.inputs.office }}
