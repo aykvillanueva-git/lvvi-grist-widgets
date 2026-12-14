@@ -50,7 +50,7 @@ COPY = {
                      "expected_annual", "annual_collected_ytd", "outstanding_annual",
                      "qtr_annual_collected_ytd",
                      "collected_monthly_h1", "quarterly_collected_h1", "annual_collected_h1",
-                     "qtr_annual_collected_h1", "fee_collections_json"],
+                     "qtr_annual_collected_h1", "fee_collections_json", "outstanding_total"],
     "Tax_Contri_Ledger": ["client", "txns_json", "synced_at", "tax_collected", "tax_remitted",
                           "contri_collected", "contri_remitted", "txn_count"],
     "Daily_cash_collections": ["B", "C", "A", "client", "method", "other_fees", "iar_fees", "printing",
