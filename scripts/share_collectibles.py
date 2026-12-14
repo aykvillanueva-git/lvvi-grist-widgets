@@ -3,7 +3,8 @@
 
 The office docs (Dagupan, Pozorrubio) stay private on Ayk's personal site. Staff
 get a separate "Collectibles" doc on their office's team site (lvvi-dag /
-lvvi-poz) holding ONLY what the Collectibles Search & Filter widget reads:
+lvvi-poz) holding ONLY what the Collectibles Search & Filter, Group Summary and Tax & Contribution
+Transactions widgets read:
 
     Clients            id, code, name, tradename, office, handler, fee_group, ytd other-fee totals
     Fee_Schedule       fees + start month
@@ -40,8 +41,10 @@ OFFICES = {
 # Table -> columns to copy (in creation order: referenced tables first).
 # Columns missing from a source doc are skipped (e.g. Pozorrubio has no *_h1 / ytd_* columns).
 COPY = {
-    "Clients": ["A", "client_name", "tradename", "B", "C", "fee_group",
-                "ytd_other", "ytd_iar", "ytd_printing"],
+    "Clients": ["A", "client_name", "tradename", "B", "C", "fee_group", "client_group",
+                "ytd_monthly", "ytd_quarterly", "ytd_annual", "ytd_qtr_annual_legacy",
+                "ytd_other", "ytd_iar", "ytd_printing",
+                "ytd_tax", "ytd_sss", "ytd_phic", "ytd_hdmf", "ytd_permits"],
     "Fee_Schedule": ["fee_key", "client", "monthly_fee", "quarter_fee", "annual_fee",
                      "count_expected_from_month", "defer_annual_fee"],
     "Collectibles": ["client", "fee_key", "fee_schedule_entry", "monthly_fee", "confirmed_months",
@@ -51,13 +54,15 @@ COPY = {
                      "qtr_annual_collected_ytd",
                      "collected_monthly_h1", "quarterly_collected_h1", "annual_collected_h1",
                      "qtr_annual_collected_h1", "fee_collections_json", "outstanding_total"],
-    "Tax_Contri_Ledger": ["client", "txns_json", "synced_at", "tax_collected", "tax_remitted",
+    "Tax_Contri_Ledger": ["client", "ledger_key", "client_name", "txns_json", "synced_at", "tax_collected", "tax_remitted",
                           "contri_collected", "contri_remitted", "txn_count"],
-    "Daily_cash_collections": ["B", "C", "A", "client", "method", "other_fees", "iar_fees", "printing",
+    "Daily_cash_collections": ["B", "C", "A", "client", "method",
+                               "monthly_fees", "quarterly_fees", "annual_fees", "quarterly_annual",
+                               "other_fees", "iar_fees", "printing",
                                "tax_balancing", "sss", "phic", "hdmf", "others_permits"],
 }
 DCC_FROM = int(dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc).timestamp())
-DCC_AMOUNTS = ["other_fees", "iar_fees", "printing", "tax_balancing", "sss", "phic", "hdmf", "others_permits"]
+DCC_AMOUNTS = ["monthly_fees", "quarterly_fees", "annual_fees", "quarterly_annual", "other_fees", "iar_fees", "printing", "tax_balancing", "sss", "phic", "hdmf", "others_permits"]
 CHUNK = {"Tax_Contri_Ledger": 25, "Collectibles": 100}
 DEFAULT_CHUNK = 300
 
