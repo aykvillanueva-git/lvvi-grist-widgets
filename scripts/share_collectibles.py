@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Copy each office's collectibles data into its shareable team-site doc.
+"""Copy each office's collectibles data into its shareable team-site doc (minimum API calls).
 
 The office docs (Dagupan, Pozorrubio) stay private on Ayk's personal site. Staff
 get a separate "Collectibles" doc on their office's team site (lvvi-dag /
@@ -16,9 +16,15 @@ Row ids are kept identical to the source so the widget's lookups (client,
 fee_group, fee_schedule_entry) work unchanged -- the same widget file is used.
 Formula columns are copied as plain values (the shared doc has no formulas).
 
+Call budget (v2, 2026-12-16): only rows that differ are written, and every change
+goes into ONE /apply request (split only if the body nears the size cap).
+Steady state per office = 12 Grist calls:
+    1 schema query (team doc) + 5 source reads + 5 team-doc reads + 1 apply
+The Sync_Info stamp rides in that same apply. Missing tables/columns are still
+created automatically (extra calls only on that first run).
+
 Runs at the end of every refresh (refresh-fund.yml) or on its own
-(share-collectibles.yml). Tables/columns missing in a target doc are created
-automatically, so adding a column to COPY below is all it takes.
+(share-collectibles.yml).
 
     GRIST_API_KEY=... python3 scripts/share_collectibles.py [dagupan|pozorrubio]
 """
@@ -63,8 +69,10 @@ COPY = {
 }
 DCC_FROM = int(dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc).timestamp())
 DCC_AMOUNTS = ["monthly_fees", "quarterly_fees", "annual_fees", "quarterly_annual", "other_fees", "iar_fees", "printing", "tax_balancing", "sss", "phic", "hdmf", "others_permits"]
-CHUNK = {"Tax_Contri_Ledger": 25, "Collectibles": 100}
-DEFAULT_CHUNK = 300
+BODY_LIMIT = 900_000  # bytes per /apply request (Grist's JSON body cap is about 1 MB)
+
+SCHEMA_SQL = ("SELECT t.tableId AS tbl, c.colId AS col FROM _grist_Tables t "
+              "LEFT JOIN _grist_Tables_column c ON c.parentId = t.id")
 
 
 def _req(method, url, body=None, params=None):
@@ -106,76 +114,157 @@ def col_spec(c):
     return spec
 
 
+def cell(v):
+    """Value as stored in the team doc: reflists / lists become JSON text."""
+    if isinstance(v, list):
+        return json.dumps(v) if v else None
+    return v
+
+
+def canon(v):
+    """Comparison form: blank-ish values are equal, floats compared to 6 dp."""
+    if v is None or v == "" or v == 0:
+        return None
+    if isinstance(v, float):
+        return round(v, 6)
+    return v
+
+
+def dst_schema(dst_base, dst):
+    """{tableId: {colId, ...}} for the team doc, in ONE call."""
+    rows = _req("POST", f"{dst_base}/{dst}/sql", body={"sql": SCHEMA_SQL})["records"]
+    out = {}
+    for r in rows:
+        f = r["fields"]
+        cols = out.setdefault(f["tbl"], set())
+        if f.get("col"):
+            cols.add(f["col"])
+    return out
+
+
+def diff_table(table, cols, src_recs, dst_recs):
+    """Actions that turn the team-doc table into a copy of the source rows."""
+    src = {r["id"]: {c: cell(r["fields"].get(c)) for c in cols} for r in src_recs}
+    dst = {r["id"]: r["fields"] for r in dst_recs}
+    actions = []
+    gone = sorted(set(dst) - set(src))
+    if gone:
+        actions.append(["BulkRemoveRecord", table, gone])
+    new = sorted(set(src) - set(dst))
+    if new:
+        actions.append(["BulkAddRecord", table, new, {c: [src[i][c] for i in new] for c in cols}])
+    changed = sorted(i for i in set(src) & set(dst)
+                     if any(canon(src[i][c]) != canon(dst[i].get(c)) for c in cols))
+    if changed:
+        actions.append(["BulkUpdateRecord", table, changed, {c: [src[i][c] for i in changed] for c in cols}])
+    return actions, len(gone), len(new), len(changed)
+
+
+def pieces(a, limit):
+    """Split one bulk action into row slices that fit under the body limit."""
+    if len(a) < 3 or not isinstance(a[2], list):
+        return [a]
+    size = len(json.dumps(a))
+    ids = a[2]
+    if size <= limit or len(ids) < 2:
+        return [a]
+    n = max(1, len(ids) // (size // limit + 1))
+    out = []
+    for i in range(0, len(ids), n):
+        b = a[:2] + [ids[i:i + n]]
+        if len(a) > 3:
+            b.append({c: v[i:i + n] for c, v in a[3].items()})
+        out.append(b)
+    return out
+
+
+def pack(actions, limit=BODY_LIMIT):
+    """Group actions into as few /apply requests as the size cap allows (usually one)."""
+    calls, cur, size = [], [], 0
+    for a in actions:
+        for p in pieces(a, limit):
+            s = len(json.dumps(p))
+            if cur and size + s > limit:
+                calls.append(cur)
+                cur, size = [], 0
+            cur.append(p)
+            size += s
+    if cur:
+        calls.append(cur)
+    return calls
+
+
+def apply_calls(dst_base, dst, calls, stamp_row):
+    for i, acts in enumerate(calls):
+        try:
+            _req("POST", f"{dst_base}/{dst}/apply", body=acts)
+        except urllib.error.HTTPError:
+            # Last call carries the Sync_Info stamp; if its row id 1 is missing, look it up and retry once.
+            if i != len(calls) - 1 or not any(a[1] == "Sync_Info" for a in acts):
+                raise
+            ex = _req("GET", f"{dst_base}/{dst}/tables/Sync_Info/records")["records"]
+            fix = (["UpdateRecord", "Sync_Info", ex[0]["id"], stamp_row] if ex
+                   else ["AddRecord", "Sync_Info", None, stamp_row])
+            _req("POST", f"{dst_base}/{dst}/apply", body=[a for a in acts if a[1] != "Sync_Info"] + [fix])
+
+
 def sync_office(name, cfg):
     src, dst, dst_base = cfg["src"], cfg["dst"], cfg["dst_base"]
     print(f"== {name}: {src} -> {dst}")
-    dst_tables = {t["id"] for t in _req("GET", f"{dst_base}/{dst}/tables")["tables"]}
-    actions_total = 0
+    schema = dst_schema(dst_base, dst)  # call 1
+    actions = []
+    totals = [0, 0, 0]
 
     for table, wanted in COPY.items():
-        src_cols = {c["id"]: c for c in _req("GET", f"{SRC_BASE}/{src}/tables/{table}/columns")["columns"]}
-        cols = [c for c in wanted if c in src_cols]
-
-        # 1. schema: create the table / missing columns
-        if table not in dst_tables:
-            _req("POST", f"{dst_base}/{dst}/tables", body={"tables": [{
-                "id": table, "columns": [{"id": c, "fields": col_spec(src_cols[c])} for c in cols]}]})
-            have = set(cols)
-            print(f"   created table {table} ({len(cols)} columns)")
+        src_recs = _req("GET", f"{SRC_BASE}/{src}/tables/{table}/records", params={"limit": 20000})["records"]
+        if table == "Daily_cash_collections":
+            src_recs = [r for r in src_recs if (r["fields"].get("B") or 0) >= DCC_FROM
+                        and any(r["fields"].get(a) for a in DCC_AMOUNTS)]
+        # columns that exist in the source (every record carries every column)
+        if src_recs:
+            cols = [c for c in wanted if c in src_recs[0]["fields"]]
         else:
-            have = {c["id"] for c in _req("GET", f"{dst_base}/{dst}/tables/{table}/columns")["columns"]}
-            missing = [c for c in cols if c not in have]
-            if missing:
+            cols = [c for c in wanted if c in schema.get(table, set())]
+
+        # schema: create the table / missing columns (needs the source column specs; first run only)
+        fresh = table not in schema
+        if fresh or any(c not in schema[table] for c in cols):
+            src_cols = {c["id"]: c for c in _req("GET", f"{SRC_BASE}/{src}/tables/{table}/columns")["columns"]}
+            cols = [c for c in wanted if c in src_cols]
+            if fresh:
+                _req("POST", f"{dst_base}/{dst}/tables", body={"tables": [{
+                    "id": table, "columns": [{"id": c, "fields": col_spec(src_cols[c])} for c in cols]}]})
+                print(f"   created table {table} ({len(cols)} columns)")
+            else:
+                missing = [c for c in cols if c not in schema[table]]
                 _req("POST", f"{dst_base}/{dst}/tables/{table}/columns",
                      body={"columns": [{"id": c, "fields": col_spec(src_cols[c])} for c in missing]})
                 print(f"   added columns to {table}: {missing}")
 
-        # 2. data: read source rows
-        recs = _req("GET", f"{SRC_BASE}/{src}/tables/{table}/records", params={"limit": 20000})["records"]
-        if table == "Daily_cash_collections":
-            recs = [r for r in recs if (r["fields"].get("B") or 0) >= DCC_FROM
-                    and any(r["fields"].get(a) for a in DCC_AMOUNTS)]
-        ids = [r["id"] for r in recs]
-        values = {c: [r["fields"].get(c) for r in recs] for c in cols}
-        for c in cols:  # refs to uncopied tables -> plain int; reflists -> text
-            t = src_cols[c]["fields"].get("type") or ""
-            if t.startswith("RefList:"):
-                values[c] = [json.dumps(v) if v else None for v in values[c]]
+        dst_recs = [] if fresh else _req("GET", f"{dst_base}/{dst}/tables/{table}/records",
+                                         params={"limit": 20000})["records"]
+        acts, g, n, c = diff_table(table, cols, src_recs, dst_recs)
+        actions += acts
+        totals = [totals[0] + g, totals[1] + n, totals[2] + c]
+        print(f"   {table}: {len(src_recs)} rows (+{n} new, ~{c} changed, -{g} removed)")
 
-        # 3. replace target rows (same ids as source)
-        old_ids = [r["id"] for r in _req("GET", f"{dst_base}/{dst}/tables/{table}/records",
-                                         params={"limit": 20000})["records"]]
-        n = CHUNK.get(table, DEFAULT_CHUNK)
-        batches = []
-        for i in range(0, len(ids), n):
-            batches.append(["BulkAddRecord", table, ids[i:i + n],
-                            {c: values[c][i:i + n] for c in cols}])
-        first = ([["BulkRemoveRecord", table, old_ids]] if old_ids else []) + batches[:1]
-        if first:
-            _req("POST", f"{dst_base}/{dst}/apply", body=first)
-        for b in batches[1:]:
-            _req("POST", f"{dst_base}/{dst}/apply", body=[b])
-        actions_total += len(batches)
-        print(f"   {table}: {len(ids)} rows")
-
-    # 4. remove the empty starter table of a new doc; stamp the sync time
-    if "Table1" in dst_tables:
-        _req("POST", f"{dst_base}/{dst}/apply", body=[["RemoveTable", "Table1"]])
+    # empty starter table of a new doc, and the sync stamp -- both ride in the same apply
+    if "Table1" in schema:
+        actions.append(["RemoveTable", "Table1"])
     stamp = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
-    if "Sync_Info" not in dst_tables:
+    row = {"last_synced": stamp, "source": f"LVVI {name.title()} office doc (read-only copy)"}
+    if "Sync_Info" not in schema:
         _req("POST", f"{dst_base}/{dst}/tables", body={"tables": [{"id": "Sync_Info", "columns": [
             {"id": "last_synced", "fields": {"type": "Text", "label": "Last synced (Manila)",
              "description": "When the collectibles data was last copied from the office doc."}},
             {"id": "source", "fields": {"type": "Text", "label": "Source",
              "description": "Where the data comes from."}}]}]})
-    row = {"last_synced": stamp, "source": f"LVVI {name.title()} office doc (read-only copy)"}
-    existing = _req("GET", f"{dst_base}/{dst}/tables/Sync_Info/records")["records"]
-    if existing:
-        _req("PATCH", f"{dst_base}/{dst}/tables/Sync_Info/records",
-             body={"records": [{"id": existing[0]["id"], "fields": row}]})
+        actions.append(["AddRecord", "Sync_Info", 1, row])
     else:
-        _req("POST", f"{dst_base}/{dst}/tables/Sync_Info/records", body={"records": [{"fields": row}]})
-    print(f"   synced at {stamp}")
+        actions.append(["UpdateRecord", "Sync_Info", 1, row])
+
+    apply_calls(dst_base, dst, pack(actions), row)  # the one apply (more only if the body is huge)
+    print(f"   synced at {stamp} (+{totals[1]} new, ~{totals[2]} changed, -{totals[0]} removed)")
 
 
 def main():
